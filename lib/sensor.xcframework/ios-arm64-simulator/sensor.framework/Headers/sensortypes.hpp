@@ -44,14 +44,14 @@ struct DeviceInfo {
     uint8_t BRTHChannelCount = 0;
     uint8_t AccChannelCount = 0;
     uint8_t GyroChannelCount = 0;
-    uint8_t MagAngleChannelCount = 0;
+    uint8_t AngleChannelCount = 0;
     uint16_t EMGSampleRate = 0;
     uint16_t EEGSampleRate = 0;
     uint16_t ECGSampleRate = 0;
     uint16_t BRTHSampleRate = 0;
     uint16_t AccSampleRate = 0;
     uint16_t GyroSampleRate = 0;
-    uint16_t MagAngleSampleRate = 0;
+    uint16_t AngleSampleRate = 0;
     uint8_t ImuChannelCount = 0;
     uint16_t ImuSampleRate = 0;
     uint8_t EulerChannelCount = 0;
@@ -73,6 +73,8 @@ struct DeviceInfo {
     std::string backend;
     uint8_t GestChannelCount = 0;
     uint16_t GestSampleRate = 0;
+    uint8_t MagChannelCount = 0;
+    uint16_t MagSampleRate = 0;
 };
 
 struct BinSensorDataConfig {
@@ -144,14 +146,14 @@ inline DeviceInfo deviceInfoFromNative(const sen_device_info_t& i) {
     out.BRTHChannelCount = i.BRTHChannelCount;
     out.AccChannelCount = i.AccChannelCount;
     out.GyroChannelCount = i.GyroChannelCount;
-    out.MagAngleChannelCount = i.MagAngleChannelCount;
+    out.AngleChannelCount = i.AngleChannelCount;
     out.EMGSampleRate = i.EMGSampleRate;
     out.EEGSampleRate = i.EEGSampleRate;
     out.ECGSampleRate = i.ECGSampleRate;
     out.BRTHSampleRate = i.BRTHSampleRate;
     out.AccSampleRate = i.AccSampleRate;
     out.GyroSampleRate = i.GyroSampleRate;
-    out.MagAngleSampleRate = i.MagAngleSampleRate;
+    out.AngleSampleRate = i.AngleSampleRate;
     out.ImuChannelCount = i.ImuChannelCount;
     out.ImuSampleRate = i.ImuSampleRate;
     out.EulerChannelCount = i.EulerChannelCount;
@@ -173,6 +175,8 @@ inline DeviceInfo deviceInfoFromNative(const sen_device_info_t& i) {
     out.backend = fixedString(i.backend, sizeof(i.backend));
     out.GestChannelCount = i.GestChannelCount;
     out.GestSampleRate = i.GestSampleRate;
+    out.MagChannelCount = i.MagChannelCount;
+    out.MagSampleRate = i.MagSampleRate;
     return out;
 }
 
@@ -230,11 +234,12 @@ public:
     enum Type : int {
         NTF_ACC = SEN_NTF_ACC,
         NTF_GYRO = SEN_NTF_GYRO,
+        NTF_MAG = SEN_NTF_MAG,
         NTF_EULER_DATA = SEN_NTF_EULER,
         NTF_QUATERNION = SEN_NTF_QUATERNION,
         NTF_GEST = SEN_NTF_GEST,
         NTF_EMG_RAW_DATA = SEN_NTF_EMG,
-        NTF_MAG_ANGLE = SEN_NTF_MAG_ANGLE,
+        NTF_ANGLE = SEN_NTF_ANGLE,
         NTF_EEG = SEN_NTF_EEG,
         NTF_ECG = SEN_NTF_ECG,
         NTF_IMPEDANCE = SEN_NTF_IMPEDANCE,

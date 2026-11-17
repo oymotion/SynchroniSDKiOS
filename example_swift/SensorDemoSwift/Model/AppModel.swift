@@ -116,11 +116,9 @@ final class AppModel: NSObject, ObservableObject {
     var replaying: Bool { !replayMacs.isEmpty }
 
     /// The demo's own version. Shown on the Device page.
-    static let demoVersion = "0.1.47"
+    static let demoVersion = "0.1.58"
     /// SDK version string, captured at startup.
     let sdkVersion: String
-    /// Algo C API version, captured at startup.
-    let algoVersion: UInt32
     /// Active BLE backend name, re-read on the 1 Hz tick.
     @Published private(set) var backendName = ""
 
@@ -151,11 +149,26 @@ final class AppModel: NSObject, ObservableObject {
     @Published var autoReconnect = true {
         didSet {
             appLog("User: auto reconnect \(autoReconnect ? "ON" : "OFF")")
-            contextsLock.lock()
-            let all = contexts.values
-            contextsLock.unlock()
-            for ctx in all { ctx.profile.autoReconnect = autoReconnect }
+            for p in controller.getSensors() { p.autoReconnect = autoReconnect }
             for (_, p) in replayProfiles { p.autoReconnect = autoReconnect }
+            if !autoReconnect {
+                let reconnecting = autoReconnectingMacs.union(autoRecoveryMacs)
+                onMain {
+                    self.autoReconnectingMacs.removeAll()
+                    for mac in reconnecting {
+                        guard let ctx = self.context(for: mac) else {
+                            self.autoRecoveryMacs.remove(mac)
+                            self.pendingParamRestore.remove(mac)
+                            continue
+                        }
+                        if ctx.profile.deviceState == .disconnected {
+                            self.pendingParamRestore.remove(mac)
+                            self.handleDisconnected(ctx.profile, forceCleanup: true)
+                        }
+                    }
+                    self.syncMirrors()
+                }
+            }
         }
     }
     @Published var cloneData = false {
@@ -166,7 +179,6 @@ final class AppModel: NSObject, ObservableObject {
             contextsLock.lock()
             let all = contexts.values
             contextsLock.unlock()
-            for ctx in all { ctx.state.recreateAlgo(cloneMode: cloneData) }
         }
     }
     @Published var debugLogEnabled = true {
@@ -177,7 +189,6 @@ final class AppModel: NSObject, ObservableObject {
                 contextsLock.lock()
                 let all = contexts.values
                 contextsLock.unlock()
-                for ctx in all { ctx.state.closeAlgoCsv() }
             }
             let value = debugLogEnabled ? "True" : "False"
             contextsLock.lock()
@@ -202,7 +213,7 @@ final class AppModel: NSObject, ObservableObject {
         }
     }
     /// "Enable debug dongle" toggle. macOS only.
-    @Published var dongleDebugEnabled = true {
+    @Published var dongleDebugEnabled = false {
         didSet {
             appLog("User: dongle debug \(dongleDebugEnabled ? "ON" : "OFF")")
             applyDongleDebug()
@@ -215,11 +226,11 @@ final class AppModel: NSObject, ObservableObject {
             let value = translateImu ? "True" : "False"
             appLog("User: translate IMU \(value)")
             Task { @MainActor in
-                do {
-                    let result = try await self.controller.setParam("TRANSLATE_IMU", value: value)
-                    self.appLog("App: setParam(TRANSLATE_IMU, \(value)) -> \(result)")
-                } catch {
+                let (result, error) = await self.setControllerParam(key: "TRANSLATE_IMU", value: value)
+                if let error = error {
                     self.appLog("App: setParam(TRANSLATE_IMU, \(value)) failed: \(error.localizedDescription)")
+                } else {
+                    self.appLog("App: setParam(TRANSLATE_IMU, \(value)) -> \(result)")
                 }
             }
         }
@@ -234,13 +245,13 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var ntfSupported: Set<String>?
     @Published private(set) var filterSupported: Set<String>?
 
-    static let ntfKeys = ["NTF_EEG", "NTF_EMG", "NTF_GEST", "NTF_PPG", "NTF_SPO2", "NTF_IMU", "NTF_MAG_ANGLE", "NTF_IMPEDANCE"]
+    static let ntfKeys = ["NTF_EEG", "NTF_EMG", "NTF_GEST", "NTF_PPG", "NTF_SPO2", "NTF_IMU", "NTF_ANGLE", "NTF_IMPEDANCE"]
     static let filterKeys = ["FILTER_50HZ", "FILTER_60HZ", "FILTER_HPF", "FILTER_LPF"]
     /// Friendly switch labels.
     static let ntfLabels: [String: String] = [
         "NTF_EEG": "EEG", "NTF_EMG": "EMG", "NTF_GEST": "GESTURE",
         "NTF_PPG": "PPG", "NTF_SPO2": "SpO2", "NTF_IMU": "IMU",
-        "NTF_MAG_ANGLE": "Angle", "NTF_IMPEDANCE": "IMPE",
+        "NTF_ANGLE": "Angle", "NTF_IMPEDANCE": "IMPE",
     ]
     static let filterLabels: [String: String] = [
         "FILTER_50HZ": "50Hz", "FILTER_60HZ": "60Hz",
@@ -280,6 +291,7 @@ final class AppModel: NSObject, ObservableObject {
     private var pendingUserDisconnect: Set<String> = []
     /// MACs in an abnormal drop being auto-reconnected.
     private var autoReconnectingMacs: Set<String> = []
+    private var autoRecoveryMacs: Set<String> = []
     /// Successful user setParam history per device (auto-reconnect restore).
     private var savedParamsByMac: [String: [(key: String, value: String)]] = [:]
     /// Devices whose next stream start replays the saved params.
@@ -302,8 +314,6 @@ final class AppModel: NSObject, ObservableObject {
     private var dataWorkerStop = false
     private var dataWorker: Thread?
     private var uiTimer: Timer?
-    /// Relax poll: one getResult chain in flight at a time.
-    private var relaxQueryPending = false
     private var cancellables = Set<AnyCancellable>()
     private var terminateObserver: NSObjectProtocol?
     #if os(macOS)
@@ -388,12 +398,11 @@ final class AppModel: NSObject, ObservableObject {
 
     override init() {
         sdkVersion = SensorController.getInstance().getVersion()
-        algoVersion = SensorAlgo.algoCapiVersion()
         super.init()
         controller.delegate = self
         applyDebugLog()
         applyDongleDebug()
-        Task { _ = try? await controller.setParam("TRANSLATE_IMU", value: translateImu ? "True" : "False") }
+        Task { _ = await setControllerParam(key: "TRANSLATE_IMU", value: translateImu ? "True" : "False") }
         statusText = "SensorSDK \(sdkVersion) \u{2014} Press Start Scan"
         let worker = Thread { [weak self] in self?.drainDataQueue() }
         worker.name = "SensorDataDrain"
@@ -402,9 +411,6 @@ final class AppModel: NSObject, ObservableObject {
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             self?.refreshDerived()
         }
-        plotTicker.$tick
-            .sink { [weak self] _ in self?.refreshRelax() }
-            .store(in: &cancellables)
         #if os(macOS)
         let terminateNotification = NSApplication.willTerminateNotification
         windowCloseObserver = NotificationCenter.default.addObserver(
@@ -455,7 +461,6 @@ final class AppModel: NSObject, ObservableObject {
         contexts.removeAll()
         contextOrder.removeAll()
         contextsLock.unlock()
-        for ctx in closingContexts { ctx.state.closeAlgoCsv() }
         replayProfiles.removeAll()
         replayMacs.removeAll()
         replayNames.removeAll()
@@ -520,8 +525,8 @@ final class AppModel: NSObject, ObservableObject {
         }
         rateText = state.buildRateText()
         Task { @MainActor in
-            let result = try? await self.controller.getParam("BACK_END")
-            if let result = result, self.backendName != result {
+            let (result, error) = await self.getControllerParam(key: "BACK_END")
+            if error == nil && self.backendName != result {
                 self.backendName = result
             }
         }
@@ -557,59 +562,8 @@ final class AppModel: NSObject, ObservableObject {
             dataQueueLock.unlock()
             for item in pending {
                 item.state.append([item.batch])
-                feedAlgo(item.state, batch: item.batch, cloned: item.cloned)
             }
             pending.removeAll(keepingCapacity: true)
-        }
-    }
-
-    // MARK: algo relax feed / poll
-
-    /// Forwards one algo-eligible batch (EEG / IMU aggregate) to the device's
-    /// SensorAlgo.
-    private func feedAlgo(_ state: DeviceState, batch: SensorData, cloned: Bool) {
-        let type = batch.dataType
-        guard type == .NTF_EEG || type == .NTF_IMU else { return }
-        guard let algo = state.currentAlgo() else { return }
-        if state.noteAlgoFeedType(Int(type.rawValue)) {
-            appLog("App: algo feed type \(Int(type.rawValue))", level: "D")
-        }
-        algo.pushSamples([batch], param: cloned ? "CLONE" : "") { [weak self] ok, err in
-            if !ok {
-                self?.appLog("App: algo push batch failed: \(err?.localizedDescription ?? "")",
-                             level: "W")
-            }
-        }
-    }
-
-    /// Clears the device's relax ring and restarts its algo state.
-    private func resetAlgo(_ ctx: DeviceContext) {
-        dataQueueLock.lock()
-        dataQueue.removeAll { $0.state === ctx.state }
-        dataQueueLock.unlock()
-        ctx.state.resetAlgo()
-    }
-
-    /// Relax poll: chained NO_HEADER reads, one in flight at a time.
-    private func refreshRelax() {
-        guard !relaxQueryPending else { return }
-        guard let ctx = currentContext,
-              ctx.state.currentBioMode() == .ppg,
-              let algo = ctx.state.currentAlgo() else { return }
-        let st = ctx.state
-        let generation = st.currentAlgoResetGeneration()
-        relaxQueryPending = true
-        algo.getResult("NO_HEADER") { [weak self, weak st] result, _ in
-            guard let self = self, let st = st else { return }
-            self.onMain {
-                self.relaxQueryPending = false
-                guard generation == st.currentAlgoResetGeneration() else {
-                    self.refreshRelax()
-                    return
-                }
-                st.appendRelaxRow(result)
-                self.refreshRelax()
-            }
         }
     }
 
@@ -690,7 +644,8 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @MainActor
-    private func connect(mac: String, restoreParams: Bool = false) async {
+    private func connect(mac: String, restoreParams: Bool = false,
+                         isAutoRecovery: Bool = false) async {
         controller.stopScan()
         scanning = false
 
@@ -699,6 +654,11 @@ final class AppModel: NSObject, ObservableObject {
         let p = controller.requireSensor(mac)
         p.delegate = self
         p.autoReconnect = autoReconnect
+        if isAutoRecovery {
+            autoRecoveryMacs.insert(mac)
+        } else {
+            autoRecoveryMacs.remove(mac)
+        }
         let ctx: DeviceContext
         if let kept = context(for: mac), !kept.isReplay, kept.profile === p {
             ctx = kept
@@ -721,14 +681,16 @@ final class AppModel: NSObject, ObservableObject {
         if ctx === currentContext {
             connectionText = "Connecting..."
         }
+        if cancelAutoRecoveryIfNeeded(p, isAutoRecovery: isAutoRecovery) { return }
         if p.isReady {
-            await startReadyFlow(p)
+            await startReadyFlow(p, isAutoRecovery: isAutoRecovery)
             return
         }
         do {
             _ = try await p.connect()
-            await startReadyFlow(p)
+            await startReadyFlow(p, isAutoRecovery: isAutoRecovery)
         } catch {
+            if isAutoRecovery { autoRecoveryMacs.remove(mac) }
             appLog("App: failed to connect to \(name) (\(mac))", level: "E", profile: p)
             statusText = "Connect failed: \(error.localizedDescription)"
             syncMirrors()
@@ -737,7 +699,8 @@ final class AppModel: NSObject, ObservableObject {
 
     /// Ready-state entry: runs the connect chain once per session.
     @MainActor
-    private func startReadyFlow(_ p: SensorProfile) async {
+    private func startReadyFlow(_ p: SensorProfile, isAutoRecovery: Bool = false) async {
+        if cancelAutoRecoveryIfNeeded(p, isAutoRecovery: isAutoRecovery) { return }
         guard let ctx = context(for: p.device.mac) else { return }
         guard !ctx.flowStarted else {
             if ctx === currentContext {
@@ -751,17 +714,19 @@ final class AppModel: NSObject, ObservableObject {
             do {
                 _ = try await p.`init`(32, timeout: 5, powerRefreshInterval: 60)
             } catch {
+                if isAutoRecovery { autoRecoveryMacs.remove(p.device.mac) }
                 appLog("App: failed to initialize \(p.device.name) (\(p.device.mac))",
                        level: "E", profile: p)
                 statusText = "Init failed: \(error.localizedDescription)"
                 return
             }
         }
-        await afterInit(p)
+        await afterInit(p, isAutoRecovery: isAutoRecovery)
     }
 
     @MainActor
-    private func afterInit(_ p: SensorProfile) async {
+    private func afterInit(_ p: SensorProfile, isAutoRecovery: Bool) async {
+        if cancelAutoRecoveryIfNeeded(p, isAutoRecovery: isAutoRecovery) { return }
         guard let ctx = context(for: p.device.mac) else { return }
         guard let info = p.deviceInfo else { return }
         ctx.info = info
@@ -780,21 +745,23 @@ final class AppModel: NSObject, ObservableObject {
         _ = filteredBattery(Int(level ?? -1), for: ctx)
 
         if p.isDataTransfering {
-            await finishStart(p, ok: true, err: nil)
+            await finishStart(p, ok: true, err: nil, isAutoRecovery: isAutoRecovery)
         } else {
             statusText = "Starting data notification..."
             do {
                 _ = try await p.startDataNotification(10)
-                await finishStart(p, ok: true, err: nil)
+                await finishStart(p, ok: true, err: nil, isAutoRecovery: isAutoRecovery)
             } catch {
-                await finishStart(p, ok: false, err: error)
+                await finishStart(p, ok: false, err: error, isAutoRecovery: isAutoRecovery)
             }
         }
     }
 
     /// Stream-start tail of the connect chain.
     @MainActor
-    private func finishStart(_ p: SensorProfile, ok: Bool, err: Error?) async {
+    private func finishStart(_ p: SensorProfile, ok: Bool, err: Error?,
+                             isAutoRecovery: Bool) async {
+        if cancelAutoRecoveryIfNeeded(p, isAutoRecovery: isAutoRecovery) { return }
         guard let ctx = context(for: p.device.mac) else { return }
         if ok {
             appLog("App: device connected and streaming: \(p.device.name) (\(p.device.mac))",
@@ -802,12 +769,15 @@ final class AppModel: NSObject, ObservableObject {
             statusText = "Streaming (\(p.device.name))"
             await applySessionParams(ctx)
             guard pendingParamRestore.remove(p.device.mac) != nil else {
+                autoRecoveryMacs.remove(p.device.mac)
                 syncMirrors()
                 return
             }
             ctx.state.clearBuffers()
-            await restoreSavedParams(p, for: ctx)
+            await restoreSavedParams(p, for: ctx, isAutoRecovery: isAutoRecovery)
+            autoRecoveryMacs.remove(p.device.mac)
         } else {
+            autoRecoveryMacs.remove(p.device.mac)
             appLog("App: failed to start data stream on \(p.device.mac)",
                    level: "E", profile: p)
             statusText = "Start data failed: \(err?.localizedDescription ?? "")"
@@ -815,9 +785,37 @@ final class AppModel: NSObject, ObservableObject {
         syncMirrors()
     }
 
+    private func cancelAutoRecoveryIfNeeded(_ p: SensorProfile,
+                                            isAutoRecovery: Bool) -> Bool {
+        guard isAutoRecovery && (!autoReconnect || !p.autoReconnect) else { return false }
+        p.autoReconnect = false
+        let mac = p.device.mac
+        autoRecoveryMacs.remove(mac)
+        autoReconnectingMacs.remove(mac)
+        pendingParamRestore.remove(mac)
+        if p.deviceState == .disconnected {
+            handleDisconnected(p, forceCleanup: true)
+        } else {
+            if let ctx = currentContext, ctx.profile === p {
+                if p.isDataTransfering {
+                    statusText = "Streaming (\(p.device.name))"
+                } else if p.deviceState == .connecting {
+                    statusText = "Connecting to \(mac)..."
+                } else if p.deviceState == .ready || p.deviceState == .connected {
+                    statusText = ctx.state.buildStatusText(head: "Connected: \(p.device.name)")
+                } else {
+                    statusText = p.stateString
+                }
+            }
+            syncMirrors()
+        }
+        return true
+    }
+
     /// Disconnects one device.
     func disconnect(mac: String) {
         guard let ctx = context(for: mac) else { return }
+        autoRecoveryMacs.remove(mac)
         appLog("User: disconnect \(mac)", profile: ctx.profile)
         disconnectingMacs.insert(mac)
         pendingUserDisconnect.insert(mac)
@@ -979,24 +977,62 @@ final class AppModel: NSObject, ObservableObject {
     /// Re-reads the option list and the current bound rate.
     /// Reads one sample-rate option list; failure answers an empty list.
     private func readSampleRateOptions(_ p: SensorProfile, key: String) async -> [Int] {
-        guard let result = try? await p.getParam(5, key: key) else { return [] }
+        let (result, error) = await getParam(p, key: key)
+        guard error == nil else { return [] }
         return result.split(separator: "|").compactMap { Int($0) }
     }
 
     /// Reads one bound sample rate; failure or a non-numeric answer is nil.
     private func readSampleRate(_ p: SensorProfile, key: String) async -> Int? {
-        guard let result = try? await p.getParam(5, key: key) else { return nil }
+        let (result, error) = await getParam(p, key: key)
+        guard error == nil else { return nil }
         return Int(result)
+    }
+
+    private func getParam(_ p: SensorProfile, key: String) async -> (result: String, error: Error?) {
+        do {
+            let result = try await p.getParam(5, key: key)
+            return (result, nil)
+        } catch {
+            return ("", error)
+        }
+    }
+
+    private func setParam(_ p: SensorProfile, key: String, value: String) async -> (result: String, error: Error?) {
+        do {
+            let result = try await p.setParam(5, key: key, value: value)
+            return (result, nil)
+        } catch {
+            return ("", error)
+        }
+    }
+
+    private func getControllerParam(key: String) async -> (result: String, error: Error?) {
+        do {
+            let result = try await controller.getParam(key)
+            return (result, nil)
+        } catch {
+            return ("", error)
+        }
+    }
+
+    private func setControllerParam(key: String, value: String) async -> (result: String, error: Error?) {
+        do {
+            let result = try await controller.setParam(key, value: value)
+            return (result, nil)
+        } catch {
+            return ("", error)
+        }
     }
 
     /// Re-reads one aggregate and applies it to the switch states.
     @MainActor
     private func readbackParam(_ p: SensorProfile, key: String, keys: [String], for ctx: DeviceContext) async {
-        do {
-            let result = try await p.getParam(5, key: key)
+        let (result, error) = await getParam(p, key: key)
+        if error != nil {
+            applyParamReadbackFailure(keys: keys, for: ctx)
+        } else {
             applyParamReadback(result, keys: keys, for: ctx)
-        } catch {
-            applyParamReadback("Error: \(error.localizedDescription)", keys: keys, for: ctx)
         }
     }
 
@@ -1095,14 +1131,14 @@ final class AppModel: NSObject, ObservableObject {
     @MainActor
     private func applySampleRate(_ p: SensorProfile, key: String, rate: Int, for ctx: DeviceContext) async {
         guard ctx.connected, !ctx.isReplay else { return }
-        do {
-            let result = try await p.setParam(5, key: key, value: "\(rate)")
-            appLog("User: setParam(\(key), \(rate)) -> \(result)", profile: p)
-            recordSavedParam(ctx.mac, key: key, value: "\(rate)", result: result)
-            ctx.state.clearBuffers()
-        } catch {
+        let (result, error) = await setParam(p, key: key, value: "\(rate)")
+        if let error = error {
             appLog("User: setParam(\(key), \(rate)) failed: \(error.localizedDescription)", profile: p)
             statusText = "\(key) failed: \(error.localizedDescription)"
+        } else {
+            appLog("User: setParam(\(key), \(rate)) -> \(result)", profile: p)
+            recordSavedParam(ctx.mac, key: key, value: "\(rate)")
+            ctx.state.clearBuffers()
         }
         await refreshEegSampleRateState(p, for: ctx)
         await refreshAuxSampleRateStates(p, for: ctx)
@@ -1115,15 +1151,15 @@ final class AppModel: NSObject, ObservableObject {
         guard let ctx = currentContext, ctx.connected, !ctx.isReplay else { return }
         let p = ctx.profile
         let value = on ? "ON" : "OFF"
-        do {
-            let result = try await p.setParam(5, key: key, value: value)
-            appLog("User: setParam(\(key), \(value)) -> \(result)", profile: p)
-            recordSavedParam(ctx.mac, key: key, value: value, result: result)
-            ctx.state.clearBuffers()
-        } catch {
+        let (result, error) = await setParam(p, key: key, value: value)
+        if let error = error {
             appLog("User: setParam(\(key), \(value)) failed: \(error.localizedDescription)",
                     profile: p)
             statusText = "\(key) failed: \(error.localizedDescription)"
+        } else {
+            appLog("User: setParam(\(key), \(value)) -> \(result)", profile: p)
+            recordSavedParam(ctx.mac, key: key, value: value)
+            ctx.state.clearBuffers()
         }
         if AppModel.ntfKeys.contains(key) {
             await readbackParam(p, key: "NTF", keys: AppModel.ntfKeys, for: ctx)
@@ -1133,8 +1169,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     /// Records a successful setParam for the auto-reconnect restore.
-    private func recordSavedParam(_ mac: String, key: String, value: String, result: String) {
-        if result.hasPrefix("Error") { return }
+    private func recordSavedParam(_ mac: String, key: String, value: String) {
         var list = savedParamsByMac[mac] ?? []
         if let idx = list.firstIndex(where: { $0.key == key }) {
             list[idx].value = value
@@ -1146,22 +1181,33 @@ final class AppModel: NSObject, ObservableObject {
 
     /// Replays the recorded setParam history, then re-syncs the controls.
     @MainActor
-    private func restoreSavedParams(_ p: SensorProfile, for ctx: DeviceContext) async {
+    private func restoreSavedParams(_ p: SensorProfile, for ctx: DeviceContext,
+                                    isAutoRecovery: Bool) async {
+        if cancelAutoRecoveryIfNeeded(p, isAutoRecovery: isAutoRecovery) { return }
         let params = savedParamsByMac[p.device.mac] ?? []
         for param in params {
-            do {
-                let result = try await p.setParam(5, key: param.key, value: param.value)
-                appLog("App: restore setParam(\(param.key), \(param.value)) -> \(result)",
-                       profile: p)
-            } catch {
+            let (result, error) = await setParam(p, key: param.key, value: param.value)
+            if let error = error {
                 appLog("App: restore setParam(\(param.key), \(param.value)) failed: \(error.localizedDescription)",
                        level: "E", profile: p)
+            } else {
+                appLog("App: restore setParam(\(param.key), \(param.value)) -> \(result)",
+                       profile: p)
             }
         }
         await readbackParam(p, key: "NTF", keys: AppModel.ntfKeys, for: ctx)
         await readbackParam(p, key: "FILTER", keys: AppModel.filterKeys, for: ctx)
         await refreshEegSampleRateState(p, for: ctx)
         await refreshAuxSampleRateStates(p, for: ctx)
+    }
+
+    private func applyParamReadbackFailure(keys: [String], for ctx: DeviceContext) {
+        if AppModel.ntfKeys.contains(keys.first ?? "") {
+            ctx.ntfSupported = nil
+        } else {
+            ctx.filterSupported = nil
+        }
+        syncMirrors()
     }
 
     private func applyParamReadback(_ result: String, keys: [String], for ctx: DeviceContext) {
@@ -1174,11 +1220,6 @@ final class AppModel: NSObject, ObservableObject {
         }
         let isNtf = AppModel.ntfKeys.contains(keys.first ?? "")
         if isNtf {
-            guard !result.hasPrefix("Error") else {
-                ctx.ntfSupported = nil
-                syncMirrors()
-                return
-            }
             let info = ctx.info
             let channelMap: [String: Int] = [
                 "NTF_EEG": Int(info?.eegChannelCount ?? 0),
@@ -1187,7 +1228,7 @@ final class AppModel: NSObject, ObservableObject {
                 "NTF_PPG": Int(info?.ppgChannelCount ?? 0),
                 "NTF_SPO2": Int(info?.spo2ChannelCount ?? 0),
                 "NTF_IMU": Int(max(info?.accChannelCount ?? 0, info?.gyroChannelCount ?? 0)),
-                "NTF_MAG_ANGLE": Int(info?.magAngleChannelCount ?? 0),
+                "NTF_ANGLE": Int(info?.angleChannelCount ?? 0),
                 "NTF_IMPEDANCE": Int(info?.impeChannelCount ?? 0),
             ]
             var supported = Set<String>()
@@ -1201,11 +1242,6 @@ final class AppModel: NSObject, ObservableObject {
             }
             ctx.ntfSupported = supported
         } else {
-            guard !result.hasPrefix("Error") else {
-                ctx.filterSupported = nil
-                syncMirrors()
-                return
-            }
             var supported = Set<String>()
             for key in keys where map[key] != nil {
                 supported.insert(key)
@@ -1272,8 +1308,8 @@ final class AppModel: NSObject, ObservableObject {
         let state = ctx.state
         let hasECG = Int(info?.ecgChannelCount ?? 0) > 0 || state.ecg.channelCount > 0
         let hasBRTH = Int(info?.brthChannelCount ?? 0) > 0 || state.brth.channelCount > 0
-        let hasMag = Int(info?.magAngleChannelCount ?? 0) > 0 || state.magAngle.channelCount > 0
-        let perPage = AppModel.bioSlotCount - (hasECG ? 1 : 0) - (hasBRTH ? 1 : 0) - (hasMag ? 1 : 0)
+        let hasAngle = Int(info?.angleChannelCount ?? 0) > 0 || state.angle.channelCount > 0
+        let perPage = AppModel.bioSlotCount - (hasECG ? 1 : 0) - (hasBRTH ? 1 : 0) - (hasAngle ? 1 : 0)
         let reported = Int(info?.eegChannelCount ?? 0)
         let total = reported > 0 ? reported : state.eeg.channelCount
         guard perPage > 0, total > 0 else { return 1 }
@@ -1327,17 +1363,16 @@ final class AppModel: NSObject, ObservableObject {
         guard ctx.connected, p.hasInited else { return }
         let mac = ctx.mac
         let path = lastLogPaths[mac] ?? "True"
-        do {
-            let result = try await p.setParam(5, key: "DEBUG_LOG_PATH", value: path)
-            appLog("App: setParam(DEBUG_LOG_PATH, \(path)) -> \(result)", profile: p)
-            let resolved = try await p.getParam(5, key: "DEBUG_LOG_PATH")
-            if !resolved.isEmpty {
-                lastLogPaths[mac] = resolved
-                ctx.state.openAlgoCsv(deviceLogPath: resolved)
-            }
-        } catch {
+        let (result, error) = await setParam(p, key: "DEBUG_LOG_PATH", value: path)
+        if let error = error {
             appLog("App: setParam(DEBUG_LOG_PATH, \(path)) failed: \(error.localizedDescription)",
                    level: "E", profile: p)
+            return
+        }
+        appLog("App: setParam(DEBUG_LOG_PATH, \(path)) -> \(result)", profile: p)
+        let (resolved, readError) = await getParam(p, key: "DEBUG_LOG_PATH")
+        if readError == nil && !resolved.isEmpty {
+            lastLogPaths[mac] = resolved
         }
     }
 
@@ -1347,28 +1382,28 @@ final class AppModel: NSObject, ObservableObject {
         guard ctx.connected, p.hasInited else { return }
         let mac = ctx.mac
         let path = lastDataPaths[mac] ?? "True"
-        do {
-            let result = try await p.setParam(5, key: "DEBUG_BLE_DATA_PATH", value: path)
-            appLog("App: setParam(DEBUG_BLE_DATA_PATH, \(path)) -> \(result)", profile: p)
-            let resolved = try await p.getParam(5, key: "DEBUG_BLE_DATA_PATH")
-            if !resolved.isEmpty {
-                lastDataPaths[mac] = resolved
-            }
-        } catch {
+        let (result, error) = await setParam(p, key: "DEBUG_BLE_DATA_PATH", value: path)
+        if let error = error {
             appLog("App: setParam(DEBUG_BLE_DATA_PATH, \(path)) failed: \(error.localizedDescription)",
                    level: "E", profile: p)
+            return
+        }
+        appLog("App: setParam(DEBUG_BLE_DATA_PATH, \(path)) -> \(result)", profile: p)
+        let (resolved, readError) = await getParam(p, key: "DEBUG_BLE_DATA_PATH")
+        if readError == nil && !resolved.isEmpty {
+            lastDataPaths[mac] = resolved
         }
     }
 
     /// Literal True/False session-param write for the debug toggles.
     private func sendSessionParam(_ p: SensorProfile, key: String, value: String) {
         Task {
-            do {
-                let result = try await p.setParam(5, key: key, value: value)
-                self.appLog("App: setParam(\(key), \(value)) -> \(result)", profile: p)
-            } catch {
+            let (result, error) = await self.setParam(p, key: key, value: value)
+            if let error = error {
                 self.appLog("App: setParam(\(key), \(value)) failed: \(error.localizedDescription)",
                             level: "E", profile: p)
+            } else {
+                self.appLog("App: setParam(\(key), \(value)) -> \(result)", profile: p)
             }
         }
     }
@@ -1385,17 +1420,17 @@ final class AppModel: NSObject, ObservableObject {
             }()
             let version = controller.getVersion().replacingOccurrences(of: ".", with: "_")
             let path = dir.appendingPathComponent("sensorsdklog/\(stamp)_\(version)").path
-            Task { _ = try? await controller.setParam("LOG_PATH", value: path) }
+            Task { _ = await setControllerParam(key: "LOG_PATH", value: path) }
             storageText = "Logs & bins: \(path)"
         } else {
             storageText = ""
         }
-        Task { _ = try? await controller.setParam("DEBUG_ENABLED", value: debugLogEnabled ? "True" : "False") }
+        Task { _ = await setControllerParam(key: "DEBUG_ENABLED", value: debugLogEnabled ? "True" : "False") }
     }
 
     private func applyDongleDebug() {
 #if os(macOS)
-        Task { _ = try? await controller.setParam("BLE_TRACE_ENABLED", value: dongleDebugEnabled ? "True" : "False") }
+        Task { _ = await setControllerParam(key: "BLE_TRACE_ENABLED", value: dongleDebugEnabled ? "True" : "False") }
 #endif
     }
 
@@ -1715,9 +1750,10 @@ extension AppModel: SensorProfileDelegate {
             switch newState {
             case .ready:
                 let mac = profile.device.mac
+                let isAutoRecovery = self.autoRecoveryMacs.contains(mac)
                 self.disconnectingMacs.remove(mac)
                 self.autoReconnectingMacs.remove(mac)
-                Task { await self.startReadyFlow(profile) }
+                Task { await self.startReadyFlow(profile, isAutoRecovery: isAutoRecovery) }
                 self.syncMirrors()
             case .disconnected:
                 self.handleDisconnected(profile)
@@ -1728,12 +1764,16 @@ extension AppModel: SensorProfileDelegate {
     }
 
     /// Final-disconnect handling.
-    private func handleDisconnected(_ profile: SensorProfile) {
+    private func handleDisconnected(_ profile: SensorProfile, forceCleanup: Bool = false) {
         let mac = profile.device.mac
-        guard let ctx = context(for: mac) else { return }
+        guard let ctx = context(for: mac) else {
+            autoRecoveryMacs.remove(mac)
+            autoReconnectingMacs.remove(mac)
+            return
+        }
         disconnectingMacs.remove(mac)
         let byUser = pendingUserDisconnect.remove(mac) != nil
-        if !byUser && autoReconnect {
+        if !forceCleanup && !byUser && autoReconnect {
             autoReconnectingMacs.insert(mac)
             appLog("App: connection lost, auto reconnecting: \(mac)", level: "W", profile: profile)
             if currentContext === ctx {
@@ -1742,6 +1782,7 @@ extension AppModel: SensorProfileDelegate {
             syncMirrors()
             return
         }
+        autoRecoveryMacs.remove(mac)
         autoReconnectingMacs.remove(mac)
         let wasCurrent = currentContext === ctx
         appLog("App: device disconnected, removed from UI: \(mac)", profile: profile)
@@ -1776,16 +1817,34 @@ extension AppModel: SensorProfileDelegate {
     func onAutoReconnect(_ profile: SensorProfile, hasLastSession: Bool, answer: (Bool) -> Void) {
         profile.log("App: auto reconnect callback received, restore=\(hasLastSession)")
         let mac = profile.device.mac
+        if !autoReconnect || !profile.autoReconnect {
+            profile.autoReconnect = false
+            answer(false)
+            onMain { _ = self.cancelAutoRecoveryIfNeeded(profile, isAutoRecovery: true) }
+            return
+        }
         onMain { self.pressConnectForAutoReconnect(mac, restore: hasLastSession) }
         answer(true)
     }
 
     /// Auto-reconnect: selects the row and drives the normal connect flow.
     private func pressConnectForAutoReconnect(_ mac: String, restore: Bool) {
+        guard autoReconnect, let p = controller.getSensor(mac), p.autoReconnect else {
+            if let p = controller.getSensor(mac) {
+                _ = cancelAutoRecoveryIfNeeded(p, isAutoRecovery: true)
+            } else {
+                autoRecoveryMacs.remove(mac)
+                autoReconnectingMacs.remove(mac)
+                pendingParamRestore.remove(mac)
+                syncMirrors()
+            }
+            return
+        }
+        autoRecoveryMacs.insert(mac)
         if devices.contains(where: { $0.mac == mac }) {
             selectedMac = mac
         }
-        Task { await self.connect(mac: mac, restoreParams: restore) }
+        Task { await self.connect(mac: mac, restoreParams: restore, isAutoRecovery: true) }
     }
 
     func onError(_ profile: SensorProfile, err: Error) {
@@ -1813,7 +1872,6 @@ extension AppModel: SensorProfileDelegate {
             guard let ctx = self.context(for: profile.device.mac) else { return }
             ctx.streaming = isTransferring
             if isTransferring {
-                self.resetAlgo(ctx)
             }
             self.syncMirrors()
             let mac = profile.device.mac

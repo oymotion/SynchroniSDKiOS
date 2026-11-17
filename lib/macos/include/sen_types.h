@@ -36,11 +36,12 @@ enum SenDeviceState {
 enum SenDataType {
     SEN_NTF_ACC = 1,
     SEN_NTF_GYRO = 2,
+    SEN_NTF_MAG = 3,
     SEN_NTF_EULER = 4,
     SEN_NTF_QUATERNION = 5,
     SEN_NTF_GEST = 7,
     SEN_NTF_EMG = 8,
-    SEN_NTF_MAG_ANGLE = 13,
+    SEN_NTF_ANGLE = 13,
     SEN_NTF_EEG = 16,
     SEN_NTF_ECG = 17,
     SEN_NTF_IMPEDANCE = 18,
@@ -111,14 +112,14 @@ typedef struct {
     uint8_t  BRTHChannelCount;
     uint8_t  AccChannelCount;
     uint8_t  GyroChannelCount;
-    uint8_t  MagAngleChannelCount;
+    uint8_t  AngleChannelCount;
     uint16_t EMGSampleRate;
     uint16_t EEGSampleRate;
     uint16_t ECGSampleRate;
     uint16_t BRTHSampleRate;
     uint16_t AccSampleRate;
     uint16_t GyroSampleRate;
-    uint16_t MagAngleSampleRate;
+    uint16_t AngleSampleRate;
     uint8_t  ImuChannelCount;
     uint16_t ImuSampleRate;
     uint8_t  EulerChannelCount;
@@ -140,6 +141,8 @@ typedef struct {
     char     backend[16];
     uint8_t  GestChannelCount;
     uint16_t GestSampleRate;
+    uint8_t  MagChannelCount;
+    uint16_t MagSampleRate;
 } sen_device_info_t;
 
 #define SEN_BIN_MAX_SENSOR_DATAS 14

@@ -23,6 +23,7 @@
 		AA0000000000000000000116 /* Views/SpectrumView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000216 /* Views/SpectrumView.swift */; };
 		AA0000000000000000000117 /* libsensor.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000217 /* libsensor.dylib */; platformFilters = (macos, ); };
 		AA0000000000000000000118 /* libsensor.dylib in Embed dylib */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000217 /* libsensor.dylib */; platformFilters = (macos, ); settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		AA00000000000000000001F0 /* sensor_ble_helper in Embed dylib */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002F0 /* sensor_ble_helper */; platformFilters = (macos, ); };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -33,6 +34,7 @@
 			dstSubfolderSpec = 10;
 			files = (
 				AA0000000000000000000118 /* libsensor.dylib in Embed dylib */,
+				AA00000000000000000001F0 /* sensor_ble_helper in Embed dylib */,
 			);
 			name = "Embed dylib";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -59,6 +61,7 @@
 		AA0000000000000000000215 /* Model/SpectrumCompute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Model/SpectrumCompute.swift; sourceTree = "<group>"; };
 		AA0000000000000000000216 /* Views/SpectrumView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/SpectrumView.swift; sourceTree = "<group>"; };
 		AA0000000000000000000217 /* libsensor.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libsensor.dylib; path = ../lib/macos/libsensor.dylib; sourceTree = "<group>"; };
+		AA00000000000000000002F0 /* sensor_ble_helper */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; name = sensor_ble_helper; path = ../lib/macos/sensor_ble_helper; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -111,6 +114,7 @@
 			children = (
 				AA000000000000000000020D /* sensor.xcframework */,
 				AA0000000000000000000217 /* libsensor.dylib */,
+				AA00000000000000000002F0 /* sensor_ble_helper */,
 				AA000000000000000000020E /* CoreBluetooth.framework */,
 			);
 			name = Frameworks;

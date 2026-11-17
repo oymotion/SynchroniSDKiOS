@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// IMU page: ACC / GYRO / EULER / QUATERNION rows, each split into a left
+/// IMU page: ACC / GYRO / MAG / EULER / QUATERNION rows, each split into a left
 /// FFT spectrum half and a right 2D waveform half, plus a "Real-time
 /// Values" panel and the 3D quaternion cube.
 struct ImuPage: View {
@@ -17,7 +17,7 @@ struct ImuPage: View {
                     SpectrumView(title: "", ring: state.acc, state: state,
                                  labels: ["ACC-X", "ACC-Y", "ACC-Z"], fillHeight: true)
                         .frame(maxWidth: .infinity)
-                    WaveformView(title: "ACC", ring: state.acc, fixedY: -8...8,
+                    WaveformView(title: "ACC (g)", ring: state.acc, fixedY: -8...8,
                                  placeholder: waiting)
                         .frame(maxWidth: .infinity)
                 }
@@ -26,7 +26,16 @@ struct ImuPage: View {
                     SpectrumView(title: "", ring: state.gyro, state: state,
                                  labels: ["GYRO-X", "GYRO-Y", "GYRO-Z"], fillHeight: true)
                         .frame(maxWidth: .infinity)
-                    WaveformView(title: "GYRO", ring: state.gyro, fixedY: -2000...2000,
+                    WaveformView(title: "GYRO (dps)", ring: state.gyro, fixedY: -2000...2000,
+                                 placeholder: waiting)
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(minHeight: 90)
+                HStack(spacing: 8) {
+                    SpectrumView(title: "", ring: state.mag, state: state,
+                                 labels: ["MAG-X", "MAG-Y", "MAG-Z"], fillHeight: true)
+                        .frame(maxWidth: .infinity)
+                    WaveformView(title: "MAG (uT)", ring: state.mag,
                                  placeholder: waiting)
                         .frame(maxWidth: .infinity)
                 }
@@ -61,18 +70,19 @@ struct ImuPage: View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Real-time Values").font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 1) {
-                valueRow(ring: state.acc, labels: ["ACC-X", "ACC-Y", "ACC-Z"])
-                valueRow(ring: state.gyro, labels: ["GYRO-X", "GYRO-Y", "GYRO-Z"])
-                valueRow(ring: state.euler, labels: ["Pitch(Y)", "Roll(X)", "Yaw(Z)"])
+                valueRow(ring: state.acc, labels: ["ACC-X", "ACC-Y", "ACC-Z"], unit: " g")
+                valueRow(ring: state.gyro, labels: ["GYRO-X", "GYRO-Y", "GYRO-Z"], unit: " dps")
+                valueRow(ring: state.mag, labels: ["MAG-X", "MAG-Y", "MAG-Z"], unit: " uT")
+                valueRow(ring: state.euler, labels: ["Pitch(Y)", "Roll(X)", "Yaw(Z)"], unit: " deg")
                 valueRow(ring: state.quat, labels: ["W", "X", "Y", "Z"])
             }
         }
     }
 
-    private func valueRow(ring: RingBuffer, labels: [String]) -> some View {
+    private func valueRow(ring: RingBuffer, labels: [String], unit: String = "") -> some View {
         HStack(spacing: 12) {
             ForEach(Array(labels.enumerated()), id: \.offset) { ch, label in
-                Text("\(label): \(valueText(ring, ch))")
+                Text("\(label): \(valueText(ring, ch))\(unit)")
                     .font(.system(.caption2, design: .monospaced))
             }
             Spacer()

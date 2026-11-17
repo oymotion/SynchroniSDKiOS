@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Bio page: 8 fixed slots; EMG/EEG channel rows, the mag-angle Angle row,
+/// Bio page: 8 fixed slots; EMG/EEG channel rows, the Angle row,
 /// the EEG mode's ECG row and the PPG mode's EEG/PPG rows split into a left
 /// FFT spectrum half and a right time-domain waveform half.
 struct BioPage: View {
@@ -86,11 +86,11 @@ struct BioPage: View {
     /// Angle row: fixed 0-180 degree Y range, splits with a spectrum.
     private func angleRow(widgetIndex i: Int) -> some View {
         HStack(spacing: 8) {
-            SpectrumView(title: "", ring: model.deviceState.magAngle,
+            SpectrumView(title: "", ring: model.deviceState.angle,
                          state: model.deviceState, labels: ["Angle"],
                          channel: 0, colorIndex: i, fillHeight: true)
                 .frame(maxWidth: .infinity)
-            WaveformView(title: "Angle", ring: model.deviceState.magAngle,
+            WaveformView(title: "Angle (deg)", ring: model.deviceState.angle,
                          channel: 0, fixedY: 0...180, colorIndex: i,
                          placeholder: waitingText)
                 .frame(maxWidth: .infinity)
@@ -104,9 +104,9 @@ struct BioPage: View {
         let reported = Int(model.deviceInfo?.emgChannelCount ?? 0)
         let observed = model.deviceState.emg.channelCount
         let channels = max(reported, observed)
-        let hasMag = Int(model.deviceInfo?.magAngleChannelCount ?? 0) > 0
-            || model.deviceState.magAngle.channelCount > 0
-        let emgRows = channels > 0 ? min(channels, 8 - (hasMag ? 1 : 0)) : (hasMag ? 0 : 8)
+        let hasAngle = Int(model.deviceInfo?.angleChannelCount ?? 0) > 0
+            || model.deviceState.angle.channelCount > 0
+        let emgRows = channels > 0 ? min(channels, 8 - (hasAngle ? 1 : 0)) : (hasAngle ? 0 : 8)
         ForEach(0..<emgRows, id: \.self) { ch in
             let (text, color) = impedanceSide(imp, ch)
             // Left: channel FFT spectrum. Right: time-domain waveform.
@@ -115,14 +115,14 @@ struct BioPage: View {
                              state: model.deviceState, labels: ["ch\(ch)"],
                              channel: ch, colorIndex: ch, fillHeight: true)
                     .frame(maxWidth: .infinity)
-                WaveformView(title: "EMG ch\(ch)", ring: model.deviceState.emg,
+                WaveformView(title: "EMG ch\(ch) (uV)", ring: model.deviceState.emg,
                              channel: ch, sideText: text, sideColor: color,
                              placeholder: waitingText)
                     .frame(maxWidth: .infinity)
             }
             .frame(minHeight: 90)
         }
-        if hasMag {
+        if hasAngle {
             angleRow(widgetIndex: emgRows)
         }
     }
@@ -135,8 +135,8 @@ struct BioPage: View {
         let imp = state.impedance(for: .NTF_EEG)
         let hasECG = Int(info?.ecgChannelCount ?? 0) > 0 || state.ecg.channelCount > 0
         let hasBRTH = Int(info?.brthChannelCount ?? 0) > 0 || state.brth.channelCount > 0
-        let hasMag = Int(info?.magAngleChannelCount ?? 0) > 0 || state.magAngle.channelCount > 0
-        let perPage = AppModel.bioSlotCount - (hasECG ? 1 : 0) - (hasBRTH ? 1 : 0) - (hasMag ? 1 : 0)
+        let hasAngle = Int(info?.angleChannelCount ?? 0) > 0 || state.angle.channelCount > 0
+        let perPage = AppModel.bioSlotCount - (hasECG ? 1 : 0) - (hasBRTH ? 1 : 0) - (hasAngle ? 1 : 0)
         let reported = Int(info?.eegChannelCount ?? 0)
         let total = reported > 0 ? reported : state.eeg.channelCount
         let pages = perPage > 0 && total > 0 ? max(1, (total + perPage - 1) / perPage) : 1
@@ -144,7 +144,7 @@ struct BioPage: View {
         let startCh = page * perPage
         let ecgIndex = AppModel.bioSlotCount - 1 - (hasBRTH ? 1 : 0)
         let brthIndex = AppModel.bioSlotCount - 1
-        let magIndex = ecgIndex - (hasECG ? 1 : 0)
+        let angleIndex = ecgIndex - (hasECG ? 1 : 0)
         ForEach(0..<AppModel.bioSlotCount, id: \.self) { i in
             let ch = startCh + i
             if i < perPage && ch < total {
@@ -155,7 +155,7 @@ struct BioPage: View {
                                  labels: ["ch\(ch)"], channel: ch,
                                  colorIndex: ch, fillHeight: true)
                         .frame(maxWidth: .infinity)
-                    WaveformView(title: "EEG ch\(ch)", ring: state.eeg, channel: ch,
+                    WaveformView(title: "EEG ch\(ch) (uV)", ring: state.eeg, channel: ch,
                                  sideText: text, sideColor: color,
                                  placeholder: waitingText)
                         .frame(maxWidth: .infinity)
@@ -168,16 +168,16 @@ struct BioPage: View {
                                  labels: ["ECG"], channel: 0,
                                  colorIndex: 2, fillHeight: true)
                         .frame(maxWidth: .infinity)
-                    WaveformView(title: "ECG", ring: state.ecg, channel: 0,
+                    WaveformView(title: "ECG (uV)", ring: state.ecg, channel: 0,
                                  colorIndex: 2, placeholder: waitingText)
                         .frame(maxWidth: .infinity)
                 }
                 .frame(minHeight: 90)
             } else if hasBRTH && i == brthIndex {
-                WaveformView(title: "BRTH", ring: state.brth, channel: 0,
+                WaveformView(title: "BRTH (uV)", ring: state.brth, channel: 0,
                              colorIndex: 3, placeholder: waitingText)
                     .frame(minHeight: 90)
-            } else if hasMag && i == magIndex {
+            } else if hasAngle && i == angleIndex {
                 angleRow(widgetIndex: i)
             } else {
                 // Blank slot.
@@ -189,23 +189,20 @@ struct BioPage: View {
         }
     }
 
-    /// PPG mode plots: RELAX first, then EEG fp1/fp2 + PPG red/ir + SpO2.
+    /// PPG mode plots.
     @ViewBuilder
     private var ppgPlots: some View {
         let imp = model.deviceState.impedance(for: .NTF_EEG)
         let fp1 = impedanceSide(imp, 0)
         let fp2 = impedanceSide(imp, 1)
-        WaveformView(title: "RELAX", ring: model.deviceState.relax, channel: 0,
-                     colorIndex: 0, placeholder: waitingText)
-            .frame(minHeight: 90)
         // Left: channel FFT spectrum. Right: time-domain waveform.
         HStack(spacing: 8) {
             SpectrumView(title: "", ring: model.deviceState.eeg,
                          state: model.deviceState, labels: ["fp1"],
-                         channel: 0, colorIndex: 1, fillHeight: true)
+                         channel: 0, colorIndex: 0, fillHeight: true)
                 .frame(maxWidth: .infinity)
-            WaveformView(title: "EEG fp1", ring: model.deviceState.eeg, channel: 0,
-                         colorIndex: 1, sideText: fp1.0, sideColor: fp1.1,
+            WaveformView(title: "EEG fp1 (uV)", ring: model.deviceState.eeg, channel: 0,
+                         colorIndex: 0, sideText: fp1.0, sideColor: fp1.1,
                          placeholder: waitingText)
                 .frame(maxWidth: .infinity)
         }
@@ -213,10 +210,10 @@ struct BioPage: View {
         HStack(spacing: 8) {
             SpectrumView(title: "", ring: model.deviceState.eeg,
                          state: model.deviceState, labels: ["fp2"],
-                         channel: 1, colorIndex: 2, fillHeight: true)
+                         channel: 1, colorIndex: 1, fillHeight: true)
                 .frame(maxWidth: .infinity)
-            WaveformView(title: "EEG fp2", ring: model.deviceState.eeg, channel: 1,
-                         colorIndex: 2, sideText: fp2.0, sideColor: fp2.1,
+            WaveformView(title: "EEG fp2 (uV)", ring: model.deviceState.eeg, channel: 1,
+                         colorIndex: 1, sideText: fp2.0, sideColor: fp2.1,
                          placeholder: waitingText)
                 .frame(maxWidth: .infinity)
         }
@@ -224,28 +221,28 @@ struct BioPage: View {
         HStack(spacing: 8) {
             SpectrumView(title: "", ring: model.deviceState.ppg,
                          state: model.deviceState, labels: ["red_led"],
-                         channel: 0, colorIndex: 3, fillHeight: true)
+                         channel: 0, colorIndex: 2, fillHeight: true)
                 .frame(maxWidth: .infinity)
             WaveformView(title: "PPG red_led", ring: model.deviceState.ppg, channel: 0,
-                         colorIndex: 3, placeholder: waitingText)
+                         colorIndex: 2, placeholder: waitingText)
                 .frame(maxWidth: .infinity)
         }
         .frame(minHeight: 90)
         HStack(spacing: 8) {
             SpectrumView(title: "", ring: model.deviceState.ppg,
                          state: model.deviceState, labels: ["ir_led"],
-                         channel: 1, colorIndex: 4, fillHeight: true)
+                         channel: 1, colorIndex: 3, fillHeight: true)
                 .frame(maxWidth: .infinity)
             WaveformView(title: "PPG ir_led", ring: model.deviceState.ppg, channel: 1,
-                         colorIndex: 4, placeholder: waitingText)
+                         colorIndex: 3, placeholder: waitingText)
                 .frame(maxWidth: .infinity)
         }
         .frame(minHeight: 90)
-        WaveformView(title: "SpO2 spo2", ring: model.deviceState.spo2, channel: 0,
-                     colorIndex: 5, placeholder: waitingText)
+        WaveformView(title: "SpO2 spo2 (%)", ring: model.deviceState.spo2, channel: 0,
+                     colorIndex: 4, placeholder: waitingText)
             .frame(minHeight: 90)
-        WaveformView(title: "SpO2 heart_rate", ring: model.deviceState.spo2, channel: 1,
-                     colorIndex: 6, placeholder: waitingText)
+        WaveformView(title: "SpO2 heart_rate (bpm)", ring: model.deviceState.spo2, channel: 1,
+                     colorIndex: 5, placeholder: waitingText)
             .frame(minHeight: 90)
     }
 }

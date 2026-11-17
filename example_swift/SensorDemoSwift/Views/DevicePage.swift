@@ -96,7 +96,7 @@ struct DevicePage: View {
             }
 
             Section("Status") {
-                Text("SensorSDK \(model.sdkVersion) | Algo: \(model.algoVersion) | Backend: \(model.backendName), demo v\(AppModel.demoVersion)")
+                Text("SensorSDK \(model.sdkVersion) | Backend: \(model.backendName), demo v\(AppModel.demoVersion)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(model.statusText)
