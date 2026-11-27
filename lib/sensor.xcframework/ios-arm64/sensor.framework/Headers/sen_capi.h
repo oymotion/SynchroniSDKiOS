@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-#define SEN_CAPI_VERSION 24
+#define SEN_CAPI_VERSION 26
 
 typedef struct sen_controller sen_controller_t;
 typedef struct sen_profile sen_profile_t;

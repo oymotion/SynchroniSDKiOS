@@ -167,6 +167,7 @@ inline void paramTrampoline(void* ctx, const char* result, const char* errorMsg)
     }
 }
 
+
 inline void batteryTrampoline(void* ctx, int result, const char* errorMsg) noexcept {
     SdkThreadScope sdkThreadScope;
     std::unique_ptr<CallContext<BatteryCallback>> holder(
@@ -382,6 +383,7 @@ public:
         sen_profile_get_param(_handle, timeoutMs, key.c_str(),
                               callCtx ? &detail::paramTrampoline : nullptr, callCtx);
     }
+
 
     std::future<bool> connectAsync() {
         auto promise = std::make_shared<std::promise<bool>>();
