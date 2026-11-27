@@ -356,11 +356,31 @@ profile.log("User toggled filter 50Hz")     // routed to the profile's log
 
 ## Example app
 
-`example_swift/` contains **SensorDemoSwift**, a full SwiftUI demo (one target
-for macOS + iPhone/iPad): multi-device scan/connect/stream, bio waveforms with
-live band-pass filter, IMU waveforms + FFT spectra + 3D quaternion cube,
-NTF/FILTER/sample-rate controls, battery, auto reconnect, bin replay and
-parse-to-CSV.
+`example_swift/` contains **SensorDemoSwift** (demo version 0.1.58), one
+SwiftUI target for macOS and iPhone/iPad. iOS uses tabs and macOS uses a
+navigation sidebar, with **Device**, **Bio**, and **IMU** pages.
+
+- **Device**: continuous scan with an RSSI-sorted list, per-row
+  connect/disconnect, a selected current device, and Multi Start/Stop. The
+  header shows the SDK version, active backend, and demo version. Auto
+  Reconnect and Clone Data are available together with SDK log/bin toggles,
+  Translate IMU (off by default, meaning aggregate `NTF_IMU`), and eight
+  capability-gated NTF switches, FILTER switches, and EEG/EMG/IMU/PPG rate
+  groups. **Check Dongle** and the dongle trace toggle are macOS-only.
+- **Bio**: eight waveform slots with EMG, paged EEG/ECG/BRTH, or the fixed PPG
+  plot set. An Angle stream adds a fixed 0-180 degree row. EMG/EEG, ECG, and
+  PPG rows can include per-stream FFT spectra; impedance side values appear
+  only when supported and IMPE is enabled. The Live Filter offers Off and the
+  delta/theta/alpha/beta/gamma bands.
+- **IMU**: ACC/GYRO/MAG/EULER/QUAT waveforms, FFT spectra, real-time values,
+  and a 3D quaternion cube. MAG displays MAG-X/Y/Z in uT.
+- **BIN tools**: Replay Bin and Multi Replay Bin use the system file picker;
+  replay is exclusive with live connections. Pause/Resume applies to the whole
+  group, Stop works per replay member, and EOF arrives through the
+  data-transfer OFF callback. **Parse to CSV** performs offline conversion and
+  can reveal the result in Finder on macOS.
+
+Build from `example_swift/`:
 
 ```bash
 cd example_swift
@@ -372,6 +392,9 @@ xcodebuild -project SensorDemoSwift.xcodeproj -scheme SensorDemoSwift \
   -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO
 ```
 
-On a real iPhone/iPad, set a Development Team in Xcode (Signing &
-Capabilities). The demo expects `lib/sensor.xcframework` next to it
-(`../lib/sensor.xcframework`); keep the repo layout when moving directories.
+The demo expects `../lib/sensor.xcframework`; keep the repository layout when
+moving directories. The framework is static, so select **Do Not Embed** and
+link CoreBluetooth plus `-lc++` as described in Installation. iOS Simulator
+builds are useful for UI and offline BIN workflows, but physical Bluetooth
+requires a real iPhone/iPad. For a device build, set a Development Team in
+Xcode (Signing & Capabilities) and grant Bluetooth permission when prompted.
